@@ -1018,6 +1018,8 @@ class Context:
                     if self.exists(remote_path):
                         self.copy(remote_path, local_path)
                 elif mode in ("r", "rb"):
+                    if version is not None:
+                        raise NotImplementedError("Cannot specify version for non-streaming reads")
                     if cache_dir is None:
                         tmp_dir = tempfile.mkdtemp()
                         local_path = self.join(tmp_dir, local_filename)

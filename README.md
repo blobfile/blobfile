@@ -130,10 +130,6 @@ For Amazon S3, Google Cloud Storage, and Azure Blobs, directories don't really e
 
 To make local behavior consistent with the remote storage systems, missing local directories will be created automatically when opening a file in write mode.
 
-### Amazon S3
-
-Use `s3://<bucket>/<key>` for objects in general-purpose buckets. Streaming writes use 8 MiB parts by default. Set `s3_write_chunk_size` between 5 MiB and 5 GiB when a file needs larger parts. An upload can contain up to 10,000 parts. S3 manages object modification times, so `set_mtime` is unsupported. Version-conditional opens and copies are also unsupported. S3 downloads support `copy(..., parallel=True)`. Local-to-S3 copies upload parts sequentially. The AWS SDK handles S3 connections and retries, using the configured connect and read timeouts.
-
 ### Local
 
 These are just normal paths for the current machine, e.g. `/root/hello.txt`
@@ -145,6 +141,10 @@ GCS paths have the format `gs://<bucket>/<blob>`, you cannot perform any operati
 ### Azure Blobs
 
 Azure Blobs URLs have the format `az://<account>/<container>` or `https://<account>.blob.core.windows.net/<container>/<blob>`.  The highest you can go up the hierarchy is `az://<account>/<container>/`, `blobfile` cannot perform any operations on `az://<account>/`.  The `https://` url is the output format by default, but the `az://` urls are accepted as inputs and you can set `output_az_paths=True` to get `az://` urls as output.
+
+### Amazon S3
+
+Amazon S3 paths have the format `s3://<bucket>/<key>`.
 
 ## Errors
 

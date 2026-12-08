@@ -162,7 +162,7 @@ def _validate_account(account: str) -> str:
 
 def _account_from_hostname(hostname: str) -> str:
     account, _, suffix = hostname.partition(".")
-    if suffix != "blob.core.windows.net":
+    if suffix not in ("blob.core.windows.net", "privatelink.blob.core.windows.net"):
         raise Error(f"Invalid Azure Blob hostname: {hostname!r}")
     return _validate_account(account)
 

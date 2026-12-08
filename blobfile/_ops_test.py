@@ -287,6 +287,13 @@ def test_azure_rejects_untrusted_authority(path):
     get_token.assert_not_called()
 
 
+def test_azure_private_link_alias():
+    path = "https://tenant.privatelink.blob.core.windows.net/container/object"
+    with unittest.mock.patch.object(azure.sas_token_manager, "get_token", return_value=None):
+        url, _ = bf.get_url(path)
+    assert url == "https://tenant.blob.core.windows.net/container/object"
+
+
 def test_dirname():
     b = bf.create_context(output_az_paths=False)
     testcases = [

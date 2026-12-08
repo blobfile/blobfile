@@ -101,6 +101,7 @@ def copy(
     parallel_executor: concurrent.futures.Executor | None = None,
     return_md5: bool = False,
     dst_version: str | None = None,
+    return_version: bool = False,
 ) -> str | None:
     """
     Copy a file from one path to another
@@ -118,6 +119,11 @@ def copy(
     If `return_md5` is set to `True`, an md5 will be calculated during the copy and returned if available,
     or else None will be returned.
 
+    If `return_version` is set to `True`, return the source object's version (GCS generation or
+    Azure/S3 ETag), or None for a local source. Remote reads are pinned to that version and fail
+    if it changes during the copy. This cannot be combined with `return_md5`. Remote-to-remote
+    copies use serial streaming through this process when this option is enabled.
+
     If `dst_version` is set to a version string, the copy will fail if the destination path does not have this version (versions can be retrieved with `stat()`)
     """
     return default_context.copy(
@@ -128,6 +134,7 @@ def copy(
         parallel_executor=parallel_executor,
         return_md5=return_md5,
         dst_version=dst_version,
+        return_version=return_version,
     )
 
 
@@ -382,7 +389,7 @@ def BlobFile(
                 * Writing is done by uploading the file on `close()` or during destruction.
                 * Appending is done by downloading the file during construction and uploading on `close()` or during destruction.
         buffer_size: number of bytes to buffer, this can potentially make reading more efficient.
-        cache_dir: a directory in which to cache files for reading, only valid if `streaming=False` and `mode` is in `"r", "rb"`.   You are reponsible for cleaning up the cache directory.
+        cache_dir: a directory in which to cache files for reading, only valid if `streaming=False` and `mode` is in `"r", "rb"`.   Entries are keyed by object path and version, without computing or updating MD5 metadata. You are responsible for cleaning up the cache directory.
 
     Returns:
         A file-like object

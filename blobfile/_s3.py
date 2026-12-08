@@ -179,7 +179,8 @@ def list_blobs(conf: Config, path: str, delimiter: str | None = None) -> Iterato
 
 
 class StreamingReadFile(common.BaseStreamingReadFile):
-    def __init__(self, conf: Config, path: str, size: int | None):
+    def __init__(self, conf: Config, path: str, size: int | None, version: str | None = None):
+        self._version = version
         if size is None:
             st = maybe_stat(conf, path)
             if st is None:
@@ -191,6 +192,7 @@ class StreamingReadFile(common.BaseStreamingReadFile):
         self, streaming: bool, start: int, end: int | None = None
     ) -> urllib3.BaseHTTPResponse:
         bucket, key = split_path(self._path)
+        conditions = {} if self._version is None else {"IfMatch": self._version}
         try:
             resp = _call(
                 _client(self._conf).get_object,
@@ -198,6 +200,7 @@ class StreamingReadFile(common.BaseStreamingReadFile):
                 Bucket=bucket,
                 Key=key,
                 Range=common.calc_range(start, end),
+                **conditions,
             )
         except RequestFailure as exc:
             if exc.response_status == 416:

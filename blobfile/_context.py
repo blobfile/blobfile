@@ -80,7 +80,10 @@ class Context:
         parallel_executor: concurrent.futures.Executor | None = None,
         return_md5: bool = False,
         dst_version: str | None = None,
+        return_version: bool = False,
     ) -> str | None:
+        if return_md5 and return_version:
+            raise ValueError("return_md5 and return_version are mutually exclusive")
         src = path_to_str(src)
         dst = path_to_str(dst)
         # it would be best to check isdir() for remote paths, but that would
@@ -108,7 +111,7 @@ class Context:
             if (_is_gcp_path(src) or _is_azure_path(src) or _is_s3_path(src)) and _is_local_path(
                 dst
             ):
-                copy_fn = _parallel_download
+                copy_fn = partial(_parallel_download, return_version=return_version)
 
             if _is_local_path(src) and _is_azure_path(dst):
                 copy_fn = partial(azure.parallel_upload, dst_version=dst_version)
@@ -116,7 +119,7 @@ class Context:
             if _is_local_path(src) and _is_gcp_path(dst):
                 copy_fn = gcp.parallel_upload
 
-            if _is_azure_path(src) and _is_azure_path(dst):
+            if not return_version and _is_azure_path(src) and _is_azure_path(dst):
                 src_account, _, _ = azure.split_path(src)
                 dst_account, _, _ = azure.split_path(dst)
                 if src_account != dst_account:
@@ -135,22 +138,34 @@ class Context:
 
         # special case cloud to cloud copy, don't download the file
         if _is_gcp_path(src) and _is_gcp_path(dst):
+            assert not return_version, "Do not specify return_version for remote copy"
             return gcp.remote_copy(self._conf, src=src, dst=dst, return_md5=return_md5)
 
         if _is_azure_path(src) and _is_azure_path(dst):
             # support could be added here for this but it's currently missing
+            assert not return_version, "Do not specify return_version for remote copy"
             assert (
                 dst_version is None
             ), f"Destination version was specified, but destination path {dst} does not support a version check"
             return azure.remote_copy(self._conf, src=src, dst=dst, return_md5=return_md5)
 
         if _is_s3_path(src) and _is_s3_path(dst):
+            assert not return_version, "Do not specify return_version for remote copy"
             return s3.remote_copy(self._conf, src=src, dst=dst, return_md5=return_md5)
 
         for attempt, backoff in enumerate(common.exponential_sleep_generator()):
             try:
+                # A version result must describe all bytes copied, including across
+                # range requests and retries. Pin the source before opening it.
+                src_stat = self.stat(src) if return_version and not _is_local_path(src) else None
                 with (
-                    self.BlobFile(src, "rb", streaming=True) as src_f,
+                    self.BlobFile(
+                        src,
+                        "rb",
+                        streaming=True,
+                        file_size=src_stat.size if src_stat is not None else None,
+                        version=src_stat.version if src_stat is not None else None,
+                    ) as src_f,
                     self.BlobFile(
                         dst, "wb", streaming=True, version=dst_version, partial_writes_on_exc=False
                     ) as dst_f,
@@ -163,10 +178,11 @@ class Context:
                         if return_md5:
                             m.update(block)
                         dst_f.write(block)
+                    if src_stat is not None and src_f.tell() != src_stat.size:
+                        raise Error(f"Incomplete download of '{src}'")
                     if return_md5:
                         return m.hexdigest()
-                    else:
-                        return None
+                    return src_stat.version if src_stat is not None else None
             except RestartableStreamingWriteFailure as err:
                 # currently this is the only type of failure we retry, since we can re-read the source
                 # stream from the beginning
@@ -875,9 +891,9 @@ class Context:
                     * Writing is done by uploading the file on `close()` or during destruction.
                     * Appending is done by downloading the file during construction and uploading on `close()` or during destruction.
             buffer_size: number of bytes to buffer, this can potentially make reading more efficient.
-            cache_dir: a directory in which to cache files for reading, only valid if `streaming=False` and `mode` is in `"r", "rb"`.   You are reponsible for cleaning up the cache directory.
+            cache_dir: a directory in which to cache files for reading, only valid if `streaming=False` and `mode` is in `"r", "rb"`. Cache entries are keyed by object path and version. You are responsible for cleaning up the cache directory.
             file_size: size of the file being opened, can be specified directly to avoid checking the file size when opening the file.  While this will avoid a network request, it also means that you may get an error when first reading a file that does not exist rather than when opening it.  Only valid for modes "r" and "rb".  This valid will be ignored for local files.
-            version: a version number of the file being opened, used to prevent overwriting a file that has changed since it was opened.  Only valid for modes "w", "wb", "a", "ab"
+            version: an expected object version for remote streaming reads, or for Azure writes and appends. The operation fails if the object has changed.
             partial_writes_on_exc: whether to write partially-written data to the file if an exception occurs. Only valid for writing modes, and otherwise ignored. For backwards compatibility, the default is True.
 
         Returns:
@@ -898,9 +914,6 @@ class Context:
         if version:
             assert not _is_local_path(path), "Cannot specify version when writing to local file"
             # we check for gcp later to raise a NotImplementedError instead
-
-        if version is not None and _is_s3_path(path):
-            raise NotImplementedError("Cannot specify version for S3 files")
 
         if _is_local_path(path) and "w" in mode:
             # local filesystems require that intermediate directories exist, but this is not required by the
@@ -929,14 +942,14 @@ class Context:
                     # underlying file is remote.
                     f = io.BufferedWriter(f, buffer_size=buffer_size)
             elif _is_gcp_path(path):
-                if version:
-                    raise NotImplementedError("Cannot specify version for GCP files")
+                if version is not None and mode not in ("r", "rb"):
+                    raise NotImplementedError("Cannot specify version for file write")
                 if mode in ("w", "wb"):
                     f = gcp.StreamingWriteFile(
                         self._conf, path, partial_writes_on_exc=partial_writes_on_exc
                     )
                 elif mode in ("r", "rb"):
-                    f = gcp.StreamingReadFile(self._conf, path, size=file_size)
+                    f = gcp.StreamingReadFile(self._conf, path, size=file_size, version=version)
                     f = io.BufferedReader(f, buffer_size=buffer_size)
                 else:
                     raise Error(f"Unsupported mode: '{mode}'")
@@ -951,12 +964,14 @@ class Context:
                 else:
                     raise Error(f"Unsupported mode: '{mode}'")
             elif _is_s3_path(path):
+                if version and mode not in ("r", "rb"):
+                    raise NotImplementedError("Cannot specify version for file write")
                 if mode in ("w", "wb"):
                     f = s3.StreamingWriteFile(
                         self._conf, path, partial_writes_on_exc=partial_writes_on_exc
                     )
                 elif mode in ("r", "rb"):
-                    f = s3.StreamingReadFile(self._conf, path, size=file_size)
+                    f = s3.StreamingReadFile(self._conf, path, size=file_size, version=version)
                     f = io.BufferedReader(f, buffer_size=buffer_size)
                 else:
                     raise Error(f"Unsupported mode: '{mode}'")
@@ -1011,54 +1026,35 @@ class Context:
                         if not _is_local_path(cache_dir):
                             raise Error(f"cache_dir must be a local path: '{cache_dir}'")
                         self.makedirs(cache_dir)
-                        path_md5 = hashlib.md5(path.encode("utf8")).hexdigest()
-                        lock_path = self.join(cache_dir, f"{path_md5}.lock")
-                        tmp_path = self.join(cache_dir, f"{path_md5}.tmp")
+                        path_hash = hashlib.sha1(path.encode("utf8")).hexdigest()
+                        lock_path = self.join(cache_dir, f"{path_hash}.lock")
+                        tmp_path = self.join(cache_dir, f"{path_hash}.tmp")
                         with filelock.FileLock(lock_path):
                             st = self.stat(path)
                             assert st.version is not None
-                            remote_version = st.version
-                            remote_hash = st.md5
-
-                            perform_copy = False
-                            if remote_hash is None:
-                                # there is no remote md5, copy the file
-                                # and attempt to update the md5
-                                perform_copy = True
-                            else:
-                                expected_local_path = self.join(
-                                    cache_dir, remote_hash, local_filename
-                                )
-                                perform_copy = not self.exists(expected_local_path)
-
-                            if perform_copy:
-                                local_hexdigest = self.copy(
-                                    remote_path, tmp_path, overwrite=True, return_md5=True
-                                )
-                                assert local_hexdigest is not None, "failed to return md5"
-                                # the file we downloaded may not match the remote file because
-                                # the remote file changed while we were downloading it
-                                # in this case make sure we don't cache it under the wrong md5
-                                local_path = self.join(cache_dir, local_hexdigest, local_filename)
-                                os.makedirs(self.dirname(local_path), exist_ok=True)
-                                if os.path.exists(local_path):
-                                    # the file is already here, nevermind
-                                    os.remove(tmp_path)
-                                else:
+                            # Versions are only meaningful within an object. Hash the path
+                            # and version together to obtain a filesystem-safe cache key.
+                            cache_key = hashlib.sha1(
+                                (path + "\0" + st.version).encode("utf8")
+                            ).hexdigest()
+                            local_path = self.join(cache_dir, cache_key, local_filename)
+                            if not os.path.exists(local_path):
+                                try:
+                                    copied_version = self.copy(
+                                        remote_path, tmp_path, overwrite=True, return_version=True
+                                    )
+                                    assert copied_version is not None
+                                    # The source may have changed since the cache lookup.
+                                    # Store the version actually copied, not the lookup version.
+                                    cache_key = hashlib.sha1(
+                                        (path + "\0" + copied_version).encode("utf8")
+                                    ).hexdigest()
+                                    local_path = self.join(cache_dir, cache_key, local_filename)
+                                    os.makedirs(self.dirname(local_path), exist_ok=True)
                                     os.replace(tmp_path, local_path)
-
-                                if remote_hash is None:
-                                    if _is_azure_path(path):
-                                        azure.maybe_update_md5(
-                                            self._conf, path, remote_version, local_hexdigest
-                                        )
-                                    elif _is_gcp_path(path):
-                                        gcp.maybe_update_md5(
-                                            self._conf, path, remote_version, local_hexdigest
-                                        )
-                            else:
-                                assert remote_hash is not None
-                                local_path = self.join(cache_dir, remote_hash, local_filename)
+                                finally:
+                                    if os.path.exists(tmp_path):
+                                        os.remove(tmp_path)
                 else:
                     tmp_dir = tempfile.mkdtemp()
                     local_path = self.join(tmp_dir, local_filename)
@@ -1115,10 +1111,16 @@ def _is_s3_path(path: str) -> bool:
 
 
 def _download_chunk(
-    conf: Config, src: str, dst: str, start: int, size: int, src_file_size: int
+    conf: Config,
+    src: str,
+    dst: str,
+    start: int,
+    size: int,
+    src_file_size: int,
+    src_version: str | None = None,
 ) -> None:
     ctx = Context(conf)
-    with ctx.BlobFile(src, "rb", file_size=src_file_size) as src_f:
+    with ctx.BlobFile(src, "rb", file_size=src_file_size, version=src_version) as src_f:
         src_f.seek(start)
         # open output file such that we can write directly to the correct range
         with open(dst, "rb+") as dst_f:
@@ -1139,7 +1141,12 @@ def _download_chunk(
 
 
 def _parallel_download(
-    conf: Config, executor: concurrent.futures.Executor, src: str, dst: str, return_md5: bool
+    conf: Config,
+    executor: concurrent.futures.Executor,
+    src: str,
+    dst: str,
+    return_md5: bool,
+    return_version: bool,
 ) -> str | None:
     ctx = Context(conf=conf)
 
@@ -1159,7 +1166,14 @@ def _parallel_download(
     futures = []
     while start < s.size:
         future = executor.submit(
-            _download_chunk, conf, src, dst, start, min(part_size, s.size - start), s.size
+            _download_chunk,
+            conf,
+            src,
+            dst,
+            start,
+            min(part_size, s.size - start),
+            s.size,
+            s.version if return_version else None,
         )
         futures.append(future)
         start += part_size
@@ -1169,7 +1183,7 @@ def _parallel_download(
     if return_md5:
         with ctx.BlobFile(dst, "rb") as f:
             return binascii.hexlify(common.block_md5(f)).decode("utf8")
-    return None
+    return s.version if return_version else None
 
 
 def _string_overlap(s1: str, s2: str) -> int:

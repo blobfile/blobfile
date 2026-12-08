@@ -1173,7 +1173,7 @@ def _parallel_download(
             start,
             min(part_size, s.size - start),
             s.size,
-            s.version if return_version else None,
+            s.version,
         )
         futures.append(future)
         start += part_size

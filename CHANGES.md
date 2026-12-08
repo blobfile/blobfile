@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.0.0
+
+* Initial support for S3
+* Avoid silent discarding of version argument for non-streaming reads
+* Honor partial_writes_on_exc for text mode writes
+* Error when mixing versions in parallel download of concurrently written file
+* Validate Azure URLs more closely
+* Use version as cache key for non-streaming reads
+* Avoid attempting to read zero bytes to avoid upload timeout
+* Increase minimum lxml bound
+
 ## 3.3.0
 
 * Use streaming writes in higher level APIs

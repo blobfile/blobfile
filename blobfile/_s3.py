@@ -90,12 +90,13 @@ def _make_stat(item: dict[str, Any], size: int) -> Stat:
     return Stat(size=size, mtime=timestamp, ctime=timestamp, md5=None, version=item["ETag"])
 
 
-def maybe_stat(conf: Config, path: str) -> Stat | None:
+def maybe_stat(conf: Config, path: str, version: str | None = None) -> Stat | None:
     bucket, key = split_path(path)
     if not key:
         return None
     try:
-        item = _call(_client(conf).head_object, path, Bucket=bucket, Key=key)
+        conditions = {} if version is None else {"IfMatch": version}
+        item = _call(_client(conf).head_object, path, Bucket=bucket, Key=key, **conditions)
     except FileNotFoundError:
         return None
     st = _make_stat(item, item["ContentLength"])
@@ -182,7 +183,7 @@ class StreamingReadFile(common.BaseStreamingReadFile):
     def __init__(self, conf: Config, path: str, size: int | None, version: str | None = None):
         self._version = version
         if size is None:
-            st = maybe_stat(conf, path)
+            st = maybe_stat(conf, path, version=version)
             if st is None:
                 raise FileNotFoundError(f"No such file: '{path}'")
             size = st.size

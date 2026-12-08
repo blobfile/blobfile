@@ -421,7 +421,7 @@ class StreamingReadFile(BaseStreamingReadFile):
     ) -> None:
         self._version = version
         if size is None:
-            st = maybe_stat(conf, path)
+            st = maybe_stat(conf, path, version=version)
             if st is None:
                 raise FileNotFoundError(f"No such file or bucket: '{path}'")
             size = st.size
@@ -525,13 +525,14 @@ class StreamingWriteFile(BaseStreamingWriteFile):
                 raise
 
 
-def maybe_stat(conf: Config, path: str) -> Stat | None:
+def maybe_stat(conf: Config, path: str, version: str | None = None) -> Stat | None:
     bucket, blob = split_path(path)
     if blob == "":
         return None
     req = Request(
         url=build_url("/storage/v1/b/{bucket}/o/{object}", bucket=bucket, object=blob),
         method="GET",
+        params=None if version is None else {"ifGenerationMatch": version},
         success_codes=(200, 404),
     )
     resp = execute_api_request(conf, req)
